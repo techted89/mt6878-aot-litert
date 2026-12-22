@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       model_url:
-        description: "Direct URL to the .tflite model to compile"
+        description: "Direct URL to the .tflite or .litertlm model to compile"
         required: true
         default: "https://huggingface.co/brine7302/gemma-4-E2B-abliterated-litert-lm/resolve/main/model.litertlm"
       model_name:
@@ -44,33 +44,72 @@ jobs:
             libgoogle-perftools4 \
             curl \
             wget \
-            ca-certificates
+            ca-certificates \
+            unzip
 
-      - name: Install LiteRT + MediaTek SDK
+      - name: Install LiteRT + MediaTek SDK + litert-lm
         run: |
           pip install --upgrade pip
           pip install ai-edge-litert==${{ env.LITERT_VERSION }}
           pip install ai-edge-litert-sdk-mediatek==${{ env.LITERT_VERSION }}
+          pip install litert-lm
           python -c "import ai_edge_litert.aot.aot_compile; print('ai-edge-litert OK')"
           python -c "import ai_edge_litert.aot.vendors.mediatek; print('MediaTek SDK OK')"
+          python -c "import ai_edge_litert_sdk_mediatek as s; print('SDK lib dir:', s.path_to_sdk_libs('v8'))"
 
       - name: Download model
         id: download
         run: |
-          mkdir -p model output
-          curl -L -o model/model.tflite "${{ github.event.inputs.model_url }}"
+          mkdir -p model output unpacked
+          curl -L -o model/model_input "${{ github.event.inputs.model_url }}"
+          ls -lh model/model_input
+          echo "model_size=$(stat -c%s model/model_input)" >> $GITHUB_OUTPUT
+
+      - name: Detect format and unpack if .litertlm
+        id: unpack
+        run: |
+          cd ${{ github.workspace }}
+          if file model/model_input | grep -qi "zip\|archive"; then
+            echo "Detected zip archive; unpacking directly"
+            unzip -o model/model_input -d unpacked/
+          else
+            echo "Detected .litertlm (custom format); using litert-lm unpack"
+            litert-lm unpack model/model_input --output-dir unpacked/ || true
+          fi
+          find unpacked/ -name "*.tflite" -type f | sort | while read f; do
+            echo "FOUND_TFLITE: $f"
+          done
+          echo "tflite_count=$(find unpacked/ -name '*.tflite' -type f | wc -l)" >> $GITHUB_OUTPUT
+
+      - name: Select and copy primary .tflite to model/
+        run: |
+          cd ${{ github.workspace }}
+          # If unpacked produced .tflite files, pick the largest decoder one (skip tiny metadata models)
+          TF=$(find unpacked/ -name "*.tflite" -type f -size +1M | sort -k7 -rn | head -1)
+          if [ -z "$TF" ]; then
+            # Fallback: model_input might already be a .tflite
+            cp model/model_input model/model.tflite
+          else
+            cp "$TF" model/model.tflite
+          fi
           ls -lh model/model.tflite
-          echo "model_size=$(stat -c%s model/model.tflite)" >> $GITHUB_OUTPUT
+
+      - name: Create NeuronAdapter symlink structure (Bazel-relative path)
+        run: |
+          cd ${{ github.workspace }}
+          SDK_LIB=$(python3 -c "import ai_edge_litert_sdk_mediatek as s; print(s.path_to_sdk_libs('v8'))")
+          echo "SDK host lib dir: $SDK_LIB"
+          mkdir -p external/neuro_pilot/v8_latest/host/lib sdk_libs
+          ln -sf "$SDK_LIB/libneuron_adapter.so" external/neuro_pilot/v8_latest/host/lib/libneuron_adapter.so
+          ln -sf "$SDK_LIB/libc++.so.1" external/neuro_pilot/v8_latest/host/lib/libc++.so.1
+          ln -sf "$SDK_LIB/libneuron_adapter.so" sdk_libs/libneuron_adapter.so
+          ln -sf "$SDK_LIB/libc++.so.1" sdk_libs/libc++.so.1
+          ls -la external/neuro_pilot/v8_latest/host/lib/
 
       - name: Run AOT recompile (MediaTek MT6878)
         id: compile
-        env:
-          LD_LIBRARY_PATH: |
-            ${{ github.workspace }}/vendor_drivers:
-            ${{ github.workspace }}/external/neuro_pilot/v8_latest/host/lib:
-            ${{ github.workspace }}/sdk_libs
         run: |
-          export LD_LIBRARY_PATH="${{ github.workspace }}/vendor_drivers:${{ github.workspace }}/external/neuro_pilot/v8_latest/host/lib:${{ github.workspace }}/sdk_libs"
+          cd ${{ github.workspace }}
           python script/recompile_gemma_mt6878.py \
             --model model/model.tflite \
             --output-dir output \
