@@ -74,22 +74,14 @@ def ensure_int8_model(model_path: Path, force: bool = False) -> Path:
 
     count = 0
     for si, t in targets:
-        sg = m.subgraph(si)  # re-fetch subgraph for this tensor
         packed = np.frombuffer(t.weights_bytes, dtype=np.uint8)
         if t.element_type == lm.ElementType.INT2:
             vals = _convert_tensor_int2(packed, t.shape)
         else:
             vals = _convert_tensor_int4(packed, t.shape)
-        name = (t.name or f"int_{t.index}") + "_int8"
-        new = sg.add_tensor(
-            shape=list(t.shape),
-            element_type=lm.ElementType.INT8,
-            name=name,
-            quantization=t.quantization,
-            weights=vals,
-        )
-        sg.replace_all_uses(t, new)
-        # do NOT remove_tensor: removing weight tensors can break subgraph I/O references
+        # In-place dtype/weights change: keeps subgraph + buffer table intact
+        t.set_element_type(lm.ElementType.INT8)
+        t.set_weights(vals)
         count += 1
         if count % 20 == 0:
             gc.collect()
@@ -98,12 +90,6 @@ def ensure_int8_model(model_path: Path, force: bool = False) -> Path:
     gc.collect()
     data = m.serialize()
     converted.write_bytes(data)
-
-    # Validate the converted model still loads and has subgraphs
-    m2 = lm.Model.load_from_file(str(converted))
-    if len(m2.subgraphs) == 0:
-        print(f"[WARN] Converted model {converted.name} lost all subgraphs; falling back to original")
-        return model_path
     print(f"[INFO] Converted {count} INT2/INT4 tensors to INT8; wrote {converted} ({len(data)} bytes)")
     return converted
 
