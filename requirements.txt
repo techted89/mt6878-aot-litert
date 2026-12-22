@@ -1,0 +1,2 @@
+ai-edge-litert==2.5.0
+ai-edge-litert-sdk-mediatek==2.5.0
