@@ -74,7 +74,7 @@ jobs:
             unzip -o model/model_input -d unpacked/
           else
             echo "Detected .litertlm (custom format); using litert-lm unpack"
-            litert-lm unpack model/model_input --output-dir unpacked/ || true
+            rm -rf unpacked/ && litert-lm unpack model/model_input --output-dir unpacked/
           fi
           find unpacked/ -name "*.tflite" -type f | sort | while read f; do
             echo "FOUND_TFLITE: $f"
