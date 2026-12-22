@@ -6,7 +6,7 @@ on:
       model_url:
         description: "Direct URL to the .tflite or .litertlm model to compile"
         required: true
-        default: "https://huggingface.co/PeppX/gemma-4-e2b-uncensored-litertlm/resolve/main/model.litertlm"
+        default: "https://huggingface.co/chenjn168/gemma-4-E2B-it-Uncensored-MAX-litert-lm/resolve/main/model.litertlm"
       model_name:
         description: "Output model name prefix"
         required: true
@@ -115,7 +115,8 @@ jobs:
           python script/recompile_gemma_mt6878.py \
             --model model/model.tflite \
             --output-dir output \
-            $KEEP_GOING_FLAG
+            $KEEP_GOING_FLAG \
+          --no-convert-int2
           ls -lh output/ || true
 
       - name: Upload compiled model artifact
