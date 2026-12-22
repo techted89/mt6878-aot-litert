@@ -89,7 +89,7 @@ def ensure_int8_model(model_path: Path, force: bool = False) -> Path:
             weights=vals,
         )
         sg.replace_all_uses(t, new)
-        sg.remove_tensor(t)
+        # do NOT remove_tensor: removing weight tensors can break subgraph I/O references
         count += 1
         if count % 20 == 0:
             gc.collect()
@@ -98,6 +98,12 @@ def ensure_int8_model(model_path: Path, force: bool = False) -> Path:
     gc.collect()
     data = m.serialize()
     converted.write_bytes(data)
+
+    # Validate the converted model still loads and has subgraphs
+    m2 = lm.Model.load_from_file(str(converted))
+    if len(m2.subgraphs) == 0:
+        print(f"[WARN] Converted model {converted.name} lost all subgraphs; falling back to original")
+        return model_path
     print(f"[INFO] Converted {count} INT2/INT4 tensors to INT8; wrote {converted} ({len(data)} bytes)")
     return converted
 
@@ -106,6 +112,9 @@ def fix_model_io(model_path: Path) -> Path:
     import ai_edge_litert.litert_model.litert_model as lm
 
     m = lm.Model.load_from_file(str(model_path))
+    if len(m.subgraphs) == 0:
+        print(f"[WARN] {model_path.name} has no subgraphs; skipping I/O fix")
+        return model_path
     sg = m.subgraph(0)
 
     if sg.inputs or sg.outputs:
