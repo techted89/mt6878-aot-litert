@@ -84,13 +84,15 @@ jobs:
       - name: Select and copy primary .tflite to model/
         run: |
           cd ${{ github.workspace }}
-          TF=$(find unpacked/ -name "*.tflite" -type f -size +1M | sort -k7 -rn | head -1)
+          TF=$(find unpacked/ -name "*.tflite" -type f -printf "%s %p\n" | sort -rn | head -1 | cut -d' ' -f2-)
           if [ -z "$TF" ]; then
-            cp model/model_input model/model.tflite
-          else
-            cp "$TF" model/model.tflite
+            echo "ERROR: No .tflite sections found in unpacked model; aborting" >&2
+            exit 1
           fi
+          echo "Selected primary .tflite: $TF"
+          cp "$TF" model/model.tflite
           ls -lh model/model.tflite
+          file model/model.tflite
 
       - name: Create NeuronAdapter symlink structure (Bazel-relative path)
         run: |
@@ -119,6 +121,12 @@ jobs:
             --output-dir output \
             $KEEP_GOING_FLAG
           ls -lh output/ || true
+          OUTPUT_SIZE=$(stat -c%s output/*.tflite 2>/dev/null || echo 0)
+          echo "Compiled model size: $OUTPUT_SIZE bytes"
+          if [ "$OUTPUT_SIZE" -lt 1000000 ]; then
+            echo "ERROR: Compiled model is only $OUTPUT_SIZE bytes; compilation likely produced a stub" >&2
+            exit 1
+          fi
 
       - name: Save /tmp error logs for agent research
         if: always()
