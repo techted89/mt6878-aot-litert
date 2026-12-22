@@ -1,86 +1,103 @@
 #!/usr/bin/env python3
 """
-Recompile Gemma-4-E2B-Uncensored slim TFLite model for MediaTek MT6878 (Motorola Edge 2025)
+Recompile Gemma-4-E2B-Uncensored for MediaTek MT6878 (Motorola Edge 2025)
 using LiteRT AOT tools.
 
 Workflow:
-  1. Optionally convert INT2 weight tensors -> INT8 (MediaTek AOT plugin does not support INT2)
-  2. Run aot_compile with SocModel.MT6878 target (MLIR transforms + MediaTek compiler plugin)
-  3. Write compiled artifacts to output_dir
+  1. Convert INT2/INT4 weight tensors -> INT8 (MediaTek AOT plugin rejects them)
+  2. Fix model I/O if missing (placeholder INT32[1,1] input + FLOAT32[1,1,256000] output)
+  3. Run aot_compile with SocModel.MT6878 target
+  4. Write compiled artifacts to output_dir
 
 Prerequisites (host):
   pip install ai-edge-litert ai-edge-litert-sdk-mediatek
-  LD_LIBRARY_PATH must include the SDK host lib dir (libc++.so.1 for libneuron_adapter.so)
-  Working directory must contain third_party/neuro_pilot/v8_latest/host/lib/libneuron_adapter.so
-    (symlink to the SDK's host lib) so the plugin's Bazel-relative dlopen path resolves.
+  LD_LIBRARY_PATH includes SDK host lib dir (libc++.so.1 for libneuron_adapter.so)
+  external/neuro_pilot/v8_latest/host/lib/libneuron_adapter.so symlink
 """
 
 from __future__ import annotations
 
 import argparse
-import importlib.util
+import gc
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-# LiteRT AOT imports (verified at import time)
 from ai_edge_litert.aot.aot_compile import aot_compile
 from ai_edge_litert.aot.vendors.mediatek.target import SocModel, Target
 
-# INT2 -> INT8 conversion (MediaTek plugin does not support INT2 weights)
-INT2_CONVERTER = Path(__file__).resolve().parent.parent / "script" / "convert_int2_to_int8.py"
+
+def _convert_tensor_int2(packed, shape):
+    import numpy as np
+    u = packed.reshape(-1, 4)
+    vals = np.stack([u & 3, (u >> 2) & 3, (u >> 4) & 3, (u >> 6) & 3], axis=1)
+    return vals.reshape(-1).astype(np.int8).reshape(shape)
+
+
+def _convert_tensor_int4(packed, shape):
+    import numpy as np
+    vals = np.empty(packed.size * 2, dtype=np.int8)
+    vals[0::2] = packed & 0xF
+    vals[1::2] = (packed >> 4) & 0xF
+    return vals.reshape(shape)
 
 
 def ensure_int8_model(model_path: Path, force: bool = False) -> Path:
-    """
-    If the model contains INT2 weight tensors, convert them to INT8 and return
-    the path to the converted model. Otherwise return the original path.
+    """Convert any INT2/INT4 weight tensors to INT8, one tensor at a time.
+
+    Returns the path to the converted model (or original if no INT2/INT4 tensors).
     """
     import ai_edge_litert.litert_model.litert_model as lm
+    import numpy as np
 
     m = lm.Model.load_from_file(str(model_path))
-    has_int2 = False
+
+    targets = []
     for si in range(len(m.subgraphs)):
         sg = m.subgraph(si)
         for t in sg.tensors:
-            if t.element_type == lm.ElementType.INT2 and t.weights_bytes:
-                has_int2 = True
-                break
-        if has_int2:
-            break
+            if t.element_type in (lm.ElementType.INT2, lm.ElementType.INT4) and t.weights_bytes:
+                targets.append((si, t))
 
-    if not has_int2 and not force:
-        print(f"[INFO] No INT2 tensors found in {model_path.name}; skipping conversion")
+    if not targets and not force:
+        print(f"[INFO] No INT2/INT4 tensors found in {model_path.name}; skipping conversion")
         return model_path
+
+    print(f"[INFO] Converting {len(targets)} INT2/INT4 tensors -> INT8: {model_path.name}")
 
     converted = model_path.with_suffix(".int8.tflite")
     if converted.exists() and not force:
         print(f"[INFO] Using existing INT8-converted model: {converted}")
         return converted
 
-    print(f"[INFO] Converting INT2 tensors -> INT8: {model_path.name} -> {converted.name}")
-    total = 0
-    for si in range(len(m.subgraphs)):
-        sg = m.subgraph(si)
-        targets = [t for t in sg.tensors if t.element_type == lm.ElementType.INT2 and t.weights_bytes]
-        for t in targets:
-            import numpy as np
-            packed = np.frombuffer(t.weights_bytes, dtype=np.uint8)
-            u = packed.reshape(-1, 4)
-            vals = np.stack([u & 3, (u >> 2) & 3, (u >> 4) & 3, (u >> 6) & 3], axis=1).reshape(-1).astype(np.int8).reshape(t.shape)
-            name = (t.name or f"int2_{t.index}") + "_int8"
-            new = sg.add_tensor(
-                shape=list(t.shape), element_type=lm.ElementType.INT8,
-                name=name, quantization=t.quantization, weights=vals,
-            )
-            sg.replace_all_uses(t, new)
-            sg.remove_tensor(t)
-            total += 1
+    count = 0
+    for si, t in targets:
+        packed = np.frombuffer(t.weights_bytes, dtype=np.uint8)
+        if t.element_type == lm.ElementType.INT2:
+            vals = _convert_tensor_int2(packed, t.shape)
+        else:
+            vals = _convert_tensor_int4(packed, t.shape)
+        name = (t.name or f"int_{t.index}") + "_int8"
+        new = sg.add_tensor(
+            shape=list(t.shape),
+            element_type=lm.ElementType.INT8,
+            name=name,
+            quantization=t.quantization,
+            weights=vals,
+        )
+        sg.replace_all_uses(t, new)
+        sg.remove_tensor(t)
+        count += 1
+        if count % 20 == 0:
+            gc.collect()
+            print(f"  converted {count}/{len(targets)}...", flush=True)
+
+    gc.collect()
     data = m.serialize()
     converted.write_bytes(data)
-    print(f"[INFO] Converted {total} INT2 tensors to INT8; wrote {converted} ({len(data)} bytes)")
+    print(f"[INFO] Converted {count} INT2/INT4 tensors to INT8; wrote {converted} ({len(data)} bytes)")
     return converted
 
 
@@ -109,24 +126,14 @@ def fix_model_io(model_path: Path) -> Path:
 
 
 def setup_environment() -> dict:
-    """
-    Build the subprocess environment for aot_compile:
-      - LD_LIBRARY_PATH: SDK host libs (libc++.so.1) + vendor drivers + LiteRT package dir
-    Returns the env dict suitable for passing to subprocess or os.environ.
-    """
-    # Locate the LiteRT package dir (contains libLiteRt.so, libLiteRtWebGpuAccelerator.so, etc.)
     import ai_edge_litert as _litert
     litert_dir = str(Path(_litert.__file__).resolve().parent)
 
-    # SDK host lib dir (libneuron_adapter.so + libc++.so.1)
     try:
         import ai_edge_litert_sdk_mediatek as _sdk
         sdk_host_lib = str(_sdk.path_to_sdk_libs("v8"))
     except Exception:
-        # Fallback: look in common locations
-        sdk_host_lib = str(
-            Path(__file__).resolve().parent.parent / "sdk_libs"
-        )
+        sdk_host_lib = str(Path(__file__).resolve().parent.parent / "sdk_libs")
 
     vendor_dir = str(Path(__file__).resolve().parent.parent / "vendor_drivers")
 
@@ -142,7 +149,6 @@ def setup_environment() -> dict:
 
 
 def run_aot_compile(model_path: Path, output_dir: Path, keep_going: bool = True):
-    """Compile .tflite for MediaTek MT6878 via LiteRT AOT."""
     output_dir.mkdir(parents=True, exist_ok=True)
 
     target = Target(soc_model=SocModel.MT6878)
@@ -177,13 +183,13 @@ def main() -> int:
         "--convert-int2",
         action="store_true",
         default=True,
-        help="Convert INT2 weight tensors to INT8 before AOT compile (default: on)",
+        help="Convert INT2/INT4 weight tensors to INT8 before AOT compile (default: on)",
     )
     parser.add_argument(
         "--no-convert-int2",
         action="store_false",
         dest="convert_int2",
-        help="Skip INT2 -> INT8 conversion",
+        help="Skip INT2/INT4 -> INT8 conversion",
     )
     parser.add_argument(
         "--no-keep-going",
@@ -199,19 +205,15 @@ def main() -> int:
 
     output_dir = args.output_dir.resolve()
 
-    # Step 1: INT2 -> INT8 conversion if needed
     if args.convert_int2:
         model_path = ensure_int8_model(model_path)
 
-    # Step 1b: Fix missing model I/O (required by MediaTek plugin)
     model_path = fix_model_io(model_path)
 
-    # Step 2: Set up environment (LD_LIBRARY_PATH for NeuronAdapter deps)
     env = setup_environment()
     os.environ.update(env)
     print(f"[INFO] LD_LIBRARY_PATH={env['LD_LIBRARY_PATH'][:120]}...")
 
-    # Step 3: AOT compile
     result = run_aot_compile(model_path, output_dir, keep_going=not args.no_keep_going)
 
     print(f"[RESULT] {result}")

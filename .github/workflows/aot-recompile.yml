@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       model_url:
-        description: "Direct URL to the .tflite model to compile"
+        description: "Direct URL to the .tflite or .litertlm model to compile"
         required: true
-        default: "https://github.com/techted89/mt6878-aot-litert/releases/download/v0.1-slim-model/gemma-4-E2B-uncensored-slim.tflite"
+        default: "https://huggingface.co/PeppX/gemma-4-e2b-uncensored-litertlm/resolve/main/model.litertlm"
       model_name:
         description: "Output model name prefix"
         required: true
@@ -16,7 +16,7 @@ on:
         required: false
         default: "true"
   schedule:
-    - cron: "0 3 * * *"  # daily 03:00 UTC
+    - cron: "0 3 * * *"
 
 env:
   PYTHON_VERSION: "3.14"
@@ -84,10 +84,8 @@ jobs:
       - name: Select and copy primary .tflite to model/
         run: |
           cd ${{ github.workspace }}
-          # If unpacked produced .tflite files, pick the largest decoder one (skip tiny metadata models)
           TF=$(find unpacked/ -name "*.tflite" -type f -size +1M | sort -k7 -rn | head -1)
           if [ -z "$TF" ]; then
-            # Fallback: model_input might already be a .tflite
             cp model/model_input model/model.tflite
           else
             cp "$TF" model/model.tflite
@@ -117,8 +115,7 @@ jobs:
           python script/recompile_gemma_mt6878.py \
             --model model/model.tflite \
             --output-dir output \
-            $KEEP_GOING_FLAG \
-            --no-convert-int2
+            $KEEP_GOING_FLAG
           ls -lh output/ || true
 
       - name: Upload compiled model artifact
