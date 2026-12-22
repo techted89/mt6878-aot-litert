@@ -74,6 +74,7 @@ def ensure_int8_model(model_path: Path, force: bool = False) -> Path:
 
     count = 0
     for si, t in targets:
+        sg = m.subgraph(si)  # re-fetch subgraph for this tensor
         packed = np.frombuffer(t.weights_bytes, dtype=np.uint8)
         if t.element_type == lm.ElementType.INT2:
             vals = _convert_tensor_int2(packed, t.shape)
