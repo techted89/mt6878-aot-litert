@@ -97,11 +97,13 @@ jobs:
           cd ${{ github.workspace }}
           SDK_LIB=$(python3 -c "import ai_edge_litert_sdk_mediatek as s; print(s.path_to_sdk_libs('v8'))")
           echo "SDK host lib dir: $SDK_LIB"
-          mkdir -p external/neuro_pilot/v8_latest/host/lib sdk_libs
+          mkdir -p external/neuro_pilot/v8_latest/host/lib sdk_libs third_party/neuro_pilot/v8_latest/host/lib
           ln -sf "$SDK_LIB/libneuron_adapter.so" external/neuro_pilot/v8_latest/host/lib/libneuron_adapter.so
           ln -sf "$SDK_LIB/libc++.so.1" external/neuro_pilot/v8_latest/host/lib/libc++.so.1
           ln -sf "$SDK_LIB/libneuron_adapter.so" sdk_libs/libneuron_adapter.so
           ln -sf "$SDK_LIB/libc++.so.1" sdk_libs/libc++.so.1
+          ln -sf "$SDK_LIB/libneuron_adapter.so" third_party/neuro_pilot/v8_latest/host/lib/libneuron_adapter.so
+          ln -sf "$SDK_LIB/libc++.so.1" third_party/neuro_pilot/v8_latest/host/lib/libc++.so.1
           ls -la external/neuro_pilot/v8_latest/host/lib/
 
       - name: Run AOT recompile (MediaTek MT6878)
@@ -115,9 +117,31 @@ jobs:
           python script/recompile_gemma_mt6878.py \
             --model model/model.tflite \
             --output-dir output \
-            $KEEP_GOING_FLAG \
-          --no-convert-int2
+            $KEEP_GOING_FLAG
           ls -lh output/ || true
+
+      - name: Save /tmp error logs for agent research
+        if: always()
+        run: |
+          cd ${{ github.workspace }}
+          mkdir -p error_logs
+          found=0
+          for f in /tmp/*.error; do
+            [ -e "$f" ] || continue
+            cp "$f" error_logs/
+            found=1
+          done
+          for f in /tmp/tmp*.error /tmp/aot_*.log /tmp/*compile*.log /tmp/*apply_plugin*; do
+            [ -e "$f" ] || continue
+            cp "$f" error_logs/
+            found=1
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "No /tmp error files found"
+          else
+            echo "Saved $(ls error_logs/ | wc -l) error log(s)"
+            ls -la error_logs/
+          fi
 
       - name: Upload compiled model artifact
         if: always()
@@ -125,5 +149,14 @@ jobs:
         with:
           name: compiled-model-mt6878
           path: output/*.tflite
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Upload /tmp error logs artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tmp-error-logs
+          path: error_logs/*
           retention-days: 7
           if-no-files-found: warn
