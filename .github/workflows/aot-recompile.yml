@@ -6,7 +6,7 @@ on:
       model_url:
         description: "Direct URL to the .tflite or .litertlm model to compile"
         required: true
-        default: "https://huggingface.co/chenjn168/gemma-4-E2B-it-Uncensored-MAX-litert-lm/resolve/main/model.litertlm"
+        default: "https://huggingface.co/brine7302/gemma-4-E2B-abliterated-litert-lm/resolve/main/model.litertlm"
       model_name:
         description: "Output model name prefix"
         required: true
