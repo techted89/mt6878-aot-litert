@@ -79,9 +79,9 @@ def ensure_int8_model(model_path: Path, force: bool = False) -> Path:
             vals = _convert_tensor_int2(packed, t.shape)
         else:
             vals = _convert_tensor_int4(packed, t.shape)
-        # In-place dtype/weights change: keeps subgraph + buffer table intact
-        t.set_element_type(lm.ElementType.INT8)
+        # Set new INT8 weights first (reallocates buffer), then change dtype
         t.set_weights(vals)
+        t.set_element_type(lm.ElementType.INT8)
         count += 1
         if count % 20 == 0:
             gc.collect()
