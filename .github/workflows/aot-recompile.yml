@@ -110,10 +110,14 @@ jobs:
         id: compile
         run: |
           cd ${{ github.workspace }}
+          KEEP_GOING_FLAG=""
+          if [ "${{ github.event.inputs.keep_going }}" != "true" ]; then
+            KEEP_GOING_FLAG="--no-keep-going"
+          fi
           python script/recompile_gemma_mt6878.py \
             --model model/model.tflite \
             --output-dir output \
-            --keep-going ${{ github.event.inputs.keep_going == 'true' }} \
+            $KEEP_GOING_FLAG \
             --no-convert-int2
           ls -lh output/ || true
 
