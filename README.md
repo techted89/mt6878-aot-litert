@@ -61,6 +61,28 @@ These Hugging Face repos ship `.litertlm` / `.tflite` bundles that can be unpack
 
 The workflow at `.github/workflows/aot-recompile.yml` runs on `ubuntu-latest`, installs LiteRT 2.5.0 + MediaTek SDK, downloads a model from a URL, and compiles it for MT6878. Trigger manually via `workflow_dispatch` with `model_url` and `model_name` inputs. Compiled `.tflite` is uploaded as a workflow artifact (7-day retention).
 
+### Required input: a raw `.tflite` URL
+
+The `model_url` input must point to a **raw `.tflite` file** — a valid TFLite flatbuffer with a compute graph. **Do not point it at a `.litertlm` bundle.** All uncensored Gemma models on Hugging Face are published as `.litertlm` bundles (for the LiteRT-LM runtime), which are custom binary containers — not zip archives and not standalone `.tflite` files. Feeding a `.litertlm` to `aot_compile` produces `LiteRtError: Invalid flatbuffer`.
+
+**Working model repos (`.litertlm` — NOT directly compilable):**
+- `brine7302/gemma-4-E2B-abliterated-litert-lm` — INT8, 4.9 GB
+- `PeppX/gemma-4-e2b-uncensored-litertlm` — INT4, 2.37 GB
+- `vrxnell/gemma-4-e2b-uncensored-litertlm` — INT4, 2.37 GB
+- `chenjn168/gemma-4-E2B-it-Uncensored-MAX-litert-lm` — INT8 dynamic, ~1.5–2 GB
+- `DuoNeural/Gemma-4-Abliterated-LiteRT` — INT4, 2.4 GB (E2B)
+
+To compile one of these, you must first convert the HF checkpoint to `.tflite` using `litert-torch` (see the model cards for export recipes), then host the resulting `.tflite` somewhere accessible by URL (e.g. GitHub Releases, R2, etc.) and pass that URL as `model_url`.
+
+### Example workflow dispatch
+
+```bash
+gh workflow run aot-recompile.yml \
+  -f model_url="https://example.com/your-model.tflite" \
+  -f model_name="gemma-4-e2b-uncensored" \
+  -f keep_going="true"
+```
+
 ## Device files needed (runtime only)
 
 Nothing from the MT6878 device is required for **compilation**. The 127 ARM64 vendor driver `.so` files (`libapu_mdw.so`, `libapusys.so`, `libarmnn.so`, etc.) are device-side only and incompatible with x86_64 — do not place them on `LD_LIBRARY_PATH` for the host compiler.
