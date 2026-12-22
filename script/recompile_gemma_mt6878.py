@@ -96,15 +96,6 @@ def ensure_int8_model(model_path: Path, force: bool = False) -> Path:
             print(f"  converted {count}/{len(targets)}...", flush=True)
 
     gc.collect()
-    # Add signature for subgraph 0 so prune keeps it, then prune orphaned buffers
-    sg0 = m.subgraph(0)
-    input_pairs = [(f"input_{i}", t) for i, t in enumerate(sg0.inputs)]
-    output_pairs = [(f"output_{i}", t) for i, t in enumerate(sg0.outputs)]
-    m.add_signature("serving_default", sg0, input_pairs, output_pairs)
-    pruned = m.prune_unreachable_subgraphs()
-    print(f"[INFO] Pruned {pruned} unreachable subgraphs", flush=True)
-    gc.collect()
-
     data = m.serialize()
     converted.write_bytes(data)
 
